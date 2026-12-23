@@ -1,4 +1,4 @@
-/*Radio setup*/
+// Radio settings
 #define TRANSMITTER_ID 1  // Panel ID
 #define SOF 85
 
@@ -8,7 +8,6 @@
 #define HC_RX_PIN 10
 #define HC_SET_PIN 11
 #define SIZE 4
-
 
 // Button settings
 #define NUM_READ 5  // Moving average window size

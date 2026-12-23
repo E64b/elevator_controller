@@ -40,6 +40,6 @@
 
 #define LOSS_MSG_TIME 1000 // Radio timeout in milliseconds
 
-#define LED_DURATION 1000 // led flash time
+#define LED_DURATION 1000 // LED blink interval in milliseconds
 
 #define RADIO_TIMING 10 // Receiver polling interval in milliseconds
