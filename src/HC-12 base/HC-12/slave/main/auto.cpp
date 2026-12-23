@@ -1,142 +1,110 @@
 #include "main.h"
 
-static bool idValid = false;
-static uint8_t currentId = 0;
-static uint32_t autoBlinkTimer = 0;
+AutoControl autoControl;
 
-void checkID() {
-  switch (RECIVER_ID) {
-  case 1:
-    if (key.keyState1) {
-      idValid = true;
-      currentId = incmsg.id;
-      led.powerLed = true;
-      led.ledStateChange = true;
-    }
-    break;
-  case 2:
-    if (key.keyState2) {
-      idValid = true;
-      currentId = incmsg.id;
-      led.powerLed = true;
-      led.ledStateChange = true;
-    }
-    break;
-  case 3:
-    if (key.keyState3) {
-      idValid = true;
-      currentId = incmsg.id;
-      led.powerLed = true;
-      led.ledStateChange = true;
-    }
-    break;
-  case 4:
-    if (key.keyState4) {
-      idValid = true;
-      currentId = incmsg.id;
-      led.powerLed = true;
-      led.ledStateChange = true;
-    }
-    break;
-  case 5:
-    if (key.keyState5) {
-      idValid = true;
-      currentId = incmsg.id;
-      led.powerLed = true;
-      led.ledStateChange = true;
-    }
-    break;
-  case 6:
-    if (key.keyState6) {
-      idValid = true;
-      currentId = incmsg.id;
-      led.powerLed = true;
-      led.ledStateChange = true;
-    }
-    break;
-  case 7:
-    if (key.keyState7) {
-      idValid = true;
-      currentId = incmsg.id;
-      led.powerLed = true;
-      led.ledStateChange = true;
-    }
-    break;
-  case 8:
-    if (key.keyState8) {
-      idValid = true;
-      currentId = incmsg.id;
-      led.powerLed = true;
-      led.ledStateChange = true;
-    }
-    break;
+bool autoTimeoutExpired(uint32_t now) {
+  // Unsigned elapsed time also covers a millis() rollover during motion.
+  return autoControl.state == AutoState::RUNNING &&
+         now - autoControl.startedAt >= AUTO_TIMEOUT_MS;
+}
+
+void resetAuto(AutoStopReason reason) {
+  // Only stopping an active Auto run can change the last stop reason.
+  if (autoControl.state == AutoState::RUNNING) {
+    autoControl.stopReason = reason;
   }
+  autoControl.direction = Direction::STOP;
+  autoControl.startedAt = 0;
+  autoControl.state = hasAnyFault() ? AutoState::LOCKED : AutoState::IDLE;
+}
+
+void cancelAuto() {
+  // The fault mask retains concurrent causes even when only one reason is shown.
+  AutoStopReason reason = AutoStopReason::PERMISSION_LOST;
+  if (hasFault(Fault::RELAY_ERROR)) reason = AutoStopReason::RELAY_FAULT;
+  else if (hasFault(Fault::RADIO_OVERFLOW)) reason = AutoStopReason::RADIO_OVERFLOW;
+  else if (hasFault(Fault::RADIO_TIMEOUT)) reason = AutoStopReason::RADIO_TIMEOUT;
+  else if (hasFault(Fault::AUTO_TIMEOUT)) reason = AutoStopReason::LOCAL_TIMEOUT;
+  else if (data.sequenceFault) reason = AutoStopReason::SEQUENCE_ERROR;
+  resetAuto(reason);
+}
+
+// A timeout or reset must never count as a received Work OFF.
+static bool allowPower() {
+  if (ownership.ownerId == NO_OWNER || !data.linkActive ||
+      command.panelId != ownership.ownerId) return false;
+
+  if (!command.work) {
+    processWorkOff();
+    return false;
+  }
+
+  // Any addressed ON interrupts the two-frame recovery sequence.
+  data.recoveryOffSeen = false;
+  if (hasAnyFault()) return false;
+  const bool stopped = command.direction == Direction::STOP;
+
+  if (data.startup == StartupState::WAIT_ON) {
+    if (!stopped) {
+      data.startup = StartupState::WAIT_OFF;
+      return false;
+    }
+    // A partial frame may be POWER OFF. Resolve it before energizing.
+    data.powerPending = radioInputPending();
+    if (data.powerPending) return false;
+    ownership.state = OwnershipState::CONFIRMED;
+    ownership.confirmationActive = false;
+    data.startup = StartupState::READY;
+  }
+  // Recheck the deadline immediately before applying an active output.
+  if (protection(millis())) return false;
+  return data.startup == StartupState::READY &&
+         ownership.state == OwnershipState::CONFIRMED && !hasAnyFault();
+}
+
+static bool applyMotion() {
+  const Direction previous = getAppliedDirection();
+  const bool running = autoControl.state == AutoState::RUNNING;
+
+  // STOP always wins, including a STOP that changes the Auto bit.
+  if (command.direction == Direction::STOP) {
+    if (!applyDirection(Direction::STOP)) return false;
+    if (running || !command.mode) resetAuto(AutoStopReason::MASTER_STOP);
+    if (command.mode) autoControl.state = AutoState::ARMED;
+    return true;
+  }
+
+  // A moving stand must see STOP before changing mode or reversing.
+  if (previous != Direction::STOP && (running != command.mode ||
+      (running && command.direction != autoControl.direction))) {
+    data.sequenceFault = true;
+    cancelSelection();
+    return false;
+  }
+
+  if (!applyDirection(command.direction)) return false;
+  const Direction applied = getAppliedDirection();
+  // A blocked request can leave POWER on without enabling a direction.
+  if (applied == Direction::STOP) return true;
+  if (!command.mode) {
+    if (autoControl.state == AutoState::ARMED) resetAuto(AutoStopReason::MASTER_STOP);
+  } else if (!running) {
+    // All preparation frames may have been lost. Only the output edge starts time.
+    autoControl.state = AutoState::RUNNING;
+    autoControl.direction = applied;
+    autoControl.startedAt = millis();
+    autoControl.stopReason = AutoStopReason::NONE;
+  }
+  return true;
 }
 
 void work() {
-  if (!idValid) {
-    checkID();
+  if (!allowPower()) {
+    disableRelays();
+    if (!command.work) resetAuto(AutoStopReason::WORK_OFF);
+    led.powerLed = false;
+  } else {
+    led.powerLed = applyMotion();
   }
-
-  if (idValid && currentId == incmsg.ID) {
-
-    idValid = false;
-
-    if (key.keyUp && !key.keyDown) {
-      digitalWrite(UP_OUTPUT, HIGH);
-    } else {
-      digitalWrite(UP_OUTPUT, LOW);
-    }
-
-    if (key.keyDown && !key.keyUp) {
-      digitalWrite(DOWN_OUTPUT, HIGH);
-    } else {
-      digitalWrite(DOWN_OUTPUT, LOW);
-    }
-
-    if (key.work) {
-      led.powerLed = true;
-      digitalWrite(POWER_RELAY, HIGH);
-      led.ledStateChange = true;
-    } else {
-      led.powerLed = false;
-      digitalWrite(POWER_RELAY, LOW);
-      led.ledStateChange = true;
-    }
-
-    // Auto Mode
-
-    if (key.mode && millis() - autoBlinkTimer >= LED_DURATION) {
-      autoBlinkTimer = millis();
-      led.ledStateChange = true;
-      if (incmsg.id == SENDER1_ID) {
-        if (!led.busy1Led) {
-          led.busy1Led = true;
-          led.busy2Led = false;
-        } else {
-          led.busy1Led = false;
-          led.busy2Led = false;
-        }
-      } else if (incmsg.id == SENDER2_ID) {
-        if (!led.busy2Led) {
-          led.busy1Led = false;
-          led.busy2Led = true;
-        } else {
-          led.busy1Led = false;
-          led.busy2Led = false;
-        }
-      }
-    }
-    if (!key.mode) {
-      led.ledStateChange = true;
-      if (incmsg.id == SENDER1_ID) {
-        led.busy1Led = true;
-        led.busy2Led = false;
-      }
-      if (incmsg.id == SENDER2_ID) {
-        led.busy1Led = false;
-        led.busy2Led = true;
-      }
-    }
-  }
+  led.ledStateChange = true;
 }

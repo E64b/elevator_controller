@@ -1,104 +1,109 @@
-// #pragma once
-
-/*LIBS*/
+#pragma once
 
 #include <Arduino.h>
-#include <EEPROM.h>
-#include <Print.h>
-#include <SPI.h>
 #include <SoftwareSerial.h>
-#include <Wire.h>
-#include <avr/interrupt.h>
-#include <avr/io.h>
-#include <inttypes.h>
-#include <math.h>
-#include <stdio.h>
-
 #include "setup.h"
 
-/*key ADC input*/
-#define KEY_PIN A0
+// Watchdog supervision and board-specific shutdown.
+void startStartupWatchdog();
+void startRuntimeWatchdog();
+bool timer0Healthy();
+void requireHealthyTimer();
+void inhibitForReset();
+void serviceWatchdog();
 
-/*Leds outs*/
-#define LED_1_PIN 1
-#define LED_2_PIN 0
-#define LED_3_PIN 3
-#define LED_4_PIN 4
-#define LED_5_PIN 5
-#define LED_6_PIN 6
-#define LED_7_PIN 7
-#define LED_8_PIN 8
-
-struct DataMemory {
-  /*DON`T TOUCH*/
-  bool testDataMem = false;
-  /*DON`T TOUCH*/
-  bool firstInit = false;
-  /*DON`T TOUCH*/
-  bool key1 = false;
-  bool key2 = false;
-  bool key3 = false;
-  bool key4 = false;
-  bool key5 = false;
-  bool key6 = false;
-  bool key7 = false;
-  bool key8 = false;
-  /*DON`T TOUCH*/
+// Button IDs 1-12 match the one-based positions in KEY_VALUES.
+// A reading between buttons must never count as a keyboard release.
+enum class Button : uint8_t {
+  NONE = 0,
+  STAND_1 = 1,
+  STAND_2,
+  STAND_3,
+  STAND_4,
+  STAND_5,
+  STAND_6,
+  STAND_7,
+  STAND_8,
+  UP,
+  WORK,
+  DOWN,
+  AUTO,
+  INVALID = 255
 };
 
-#pragma pack(push, 1)
+// Only one direction can be transmitted at a time.
+enum class Direction : uint8_t { STOP, UP, DOWN };
 
-typedef struct {
-  bool keyState1 = false;
-  bool keyState2 = false;
-  bool keyState3 = false;
-  bool keyState4 = false;
-  bool keyState5 = false;
-  bool keyState6 = false;
-  bool keyState7 = false;
-  bool keyState8 = false;
-  bool keyUp = false;
-  bool keyDown = false;
+// These are local permissions, not confirmation from the stands.
+enum class MotionBlock : uint8_t {
+  NONE, NO_STANDS, WORK_DISABLED, GROUP_MISMATCH, ERROR_ACTIVE, RADIO_NOT_READY
+};
+
+// Retain the last Auto result until a new automatic run starts.
+enum class AutoStopReason : uint8_t {
+  NONE, USER_CANCEL, WORK_OFF, TIMEOUT, INVALID_INPUT, ADC_TIMEOUT,
+  PERMISSION_LOST, CONTROLLER_ERROR
+};
+
+struct KEY {
+  uint8_t selectedStands = 0;  // Bit 0 selects stand 1, bit 7 selects stand 8.
+  Direction direction = Direction::STOP;
   bool keyWork = false;
-  bool keyMode = false;
-} KEY;
+  bool keyMode = false;  // Auto enabled on the panel
+};
 
-typedef struct {
-  bool error = false;
-  bool keyStateChange = false;
-  bool autoMode = false;
-  uint32_t autoTimer = 0;
-  bool keyIsPress = false;
-} DATA;
+// Keep independent runtime flags separate from the stand selection mask.
+enum class RadioError : uint8_t {
+  NONE, NO_RESPONSE, INVALID_RESPONSE, RESPONSE_TIMEOUT, BUFFER_OVERFLOW,
+  BAUD_RATE_ERROR, CHANNEL_ERROR, MODE_ERROR, POWER_ERROR, CONFIG_ERROR
+};
 
-typedef struct {
-  uint8_t sof = SOF;
-  uint8_t id = TRANCIVER_ID;
-  uint8_t firstByte = 0;
-  uint8_t secondByte = 0;
-} PACKET;
+struct DATA {
+  bool selectionPending = false;  // A restored group needs an explicit Work press.
+  bool selectionChanged = false;  // Save edits only after priority frames are sent.
+  bool radioReady = false;  // Local configuration only, no stand acknowledgement
+  RadioError radioError = RadioError::NONE;
+  bool error = false;  // Latched until the controller restarts
+  uint8_t lockedStands = 0;  // Group captured when Work was enabled
+  bool autoMode = false;  // Automatic movement currently active
+  uint32_t autoTimer = 0;  // Start time of the current automatic run
+  AutoStopReason autoStopReason = AutoStopReason::NONE;
+  bool keyIsPress = false;  // True only in the loop that confirms a new press
+};
 
-/*
-typedef struct {
-  uint8_t ID = SENDER_ID;
-  uint8_t keyState = 0;
-  bool keyUp = false;
-  bool keyDown = false;
-  bool work = false;
-  bool mode = false;
-} MAIL;
-*/
+void initInterlock();
+void updateInterlock(uint32_t now);
+void powerFrameSent(bool enabled);
+void rememberStop(Direction direction);
+void stopBurstSent();
+bool startAllowed(Direction direction, uint32_t now);
 
-#pragma pack(pop)
+bool initHC12();
+void requestWorkPrepare();
+void requestAutoPrepare();
+void requestRadioStop();
+void requestRadioPowerOff(uint8_t stands);
+bool radioMotionBlocked();
+void finishRadioBurst();
 
+void lockKeyboardUntilRelease(bool allowWorkOff = false);
+MotionBlock getMotionBlock();
+bool canMove();
+void toggleWork();
+void disableWork();
+void requestMotion(Direction requested, uint32_t now);
+void stopMotion(AutoStopReason reason = AutoStopReason::USER_CANCEL);
+void startAutoMotion(uint32_t now);
+bool autoTimeoutExpired(uint32_t now);
+void motionProtection();
+Direction getAuthorizedDirection();
+
+void ledInit();
 void leds();
 void keys();
 void sender();
 void autoMode();
 
 extern KEY key;
-extern PACKET outmsg;
-extern DataMemory dataMem;
 extern DATA data;
-// extern MAIL incmsg;
 extern SoftwareSerial HC12;

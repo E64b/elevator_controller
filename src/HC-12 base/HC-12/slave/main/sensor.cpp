@@ -1,4 +1,1 @@
-#include "main.h"
-
-void sensor(){
-}
+// Reserved for the shaft rotation sensor in version 2.

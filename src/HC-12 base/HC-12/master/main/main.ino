@@ -1,92 +1,69 @@
 #include "main.h"
 
+#include <EEPROM.h>
+
+// Only the group is persistent. No power, direction or Auto command is restored.
 KEY key;
-PACKET outmsg;
-// MAIL incmsg;
-DataMemory dataMem;
 DATA data;
 SoftwareSerial HC12(HC_TX_PIN, HC_RX_PIN);
 
-void eepromReading() {
-  if (EEPROM.get(0, dataMem.testDataMem)) {
-    EEPROM.put(0, dataMem);
-    dataMem.testDataMem = false;
-    delay(1000);
-  } else {
-    EEPROM.get(0, dataMem);
-    delay(1000);
-  }
+void inhibitForReset() {
+  // No more frames may leave the panel while the time base is unreliable.
+  data.radioReady = false;
+  data.autoMode = false;
+  key = KEY{};
 }
 
-void radioInit() {
-  if (!dataMem.firstInit) {
-    pinMode(HC_SET_PIN, OUTPUT);
-    digitalWrite(HC_SET_PIN, LOW);
-    delay(100);
-    HC12.print("AT+C001");
-    delay(100);
-    HC12.print("AT+P8");
-    delay(100);
-    HC12.print("AT+FU3");
-    delay(100);
-    digitalWrite(HC_SET_PIN, HIGH);
-    dataMem.firstInit = true;
-  } else {
-    digitalWrite(HC_SET_PIN, HIGH);
-  }
+// Keep the panel preset outside the legacy and stand EEPROM ranges.
+constexpr uint16_t GROUP_ADDRESS = 48;
+constexpr uint8_t GROUP_TAG = 0xC0 | TRANSMITTER_ID;
+
+static void restoreSelection() {
+  const uint8_t mask = EEPROM.read(GROUP_ADDRESS + 1);
+  if (EEPROM.read(GROUP_ADDRESS) != GROUP_TAG ||
+      EEPROM.read(GROUP_ADDRESS + 2) != uint8_t(~mask)) return;
+  key.selectedStands = mask;
+  data.selectionPending = mask != 0;
 }
 
-void pinInit() {
-  pinMode(LED_1_PIN, OUTPUT);
-  pinMode(LED_2_PIN, OUTPUT);
-  pinMode(LED_3_PIN, OUTPUT);
-  pinMode(LED_4_PIN, OUTPUT);
-  pinMode(LED_5_PIN, OUTPUT);
-  pinMode(LED_6_PIN, OUTPUT);
-  pinMode(LED_7_PIN, OUTPUT);
-  pinMode(LED_8_PIN, OUTPUT);
-
-  pinMode(KEY_PIN, INPUT);
-
-  digitalWrite(LED_1_PIN, HIGH);
-  delay(DELAY_TIME);
-  digitalWrite(LED_2_PIN, HIGH);
-  delay(DELAY_TIME);
-  digitalWrite(LED_3_PIN, HIGH);
-  delay(DELAY_TIME);
-  digitalWrite(LED_4_PIN, HIGH);
-  delay(DELAY_TIME);
-  digitalWrite(LED_5_PIN, HIGH);
-  delay(DELAY_TIME);
-  digitalWrite(LED_6_PIN, HIGH);
-  delay(DELAY_TIME);
-  digitalWrite(LED_7_PIN, HIGH);
-  delay(DELAY_TIME);
-  digitalWrite(LED_8_PIN, HIGH);
-  delay(DELAY_TIME);
-
-  digitalWrite(LED_1_PIN, LOW);
-  digitalWrite(LED_2_PIN, LOW);
-  digitalWrite(LED_3_PIN, LOW);
-  digitalWrite(LED_4_PIN, LOW);
-  digitalWrite(LED_5_PIN, LOW);
-  digitalWrite(LED_6_PIN, LOW);
-  digitalWrite(LED_7_PIN, LOW);
-  digitalWrite(LED_8_PIN, LOW);
+static void saveSelection() {
+  if (!data.selectionChanged || key.keyWork || radioMotionBlocked()) return;
+  data.selectionChanged = false;
+  const uint8_t mask = key.selectedStands;
+  // An incomplete mask/inverse pair is ignored on the next boot.
+  EEPROM.update(GROUP_ADDRESS + 1, mask);
+  EEPROM.update(GROUP_ADDRESS + 2, uint8_t(~mask));
+  EEPROM.update(GROUP_ADDRESS, GROUP_TAG);
 }
 
 void setup() {
-  Serial.begin(9600);
-  HC12.begin(9600);
-  eepromReading();
-  pinInit();
-  radioInit();
-  Serial.end();
+  startStartupWatchdog();
+  initInterlock();
+  // Preload HIGH before enabling the output to avoid a low pulse on SET.
+  digitalWrite(HC_SET_PIN, HIGH);
+  pinMode(HC_SET_PIN, OUTPUT);
+  pinMode(KEY_PIN, INPUT);
+  ledInit();
+  restoreSelection();
+
+  // Verify the actual module settings on every boot.
+  HC12.begin(HC12_BAUD);
+  if (!initHC12()) data.error = true;
+
+  // Ignore buttons held during startup until a stable release.
+  lockKeyboardUntilRelease();
+  startRuntimeWatchdog();
 }
 
 void loop() {
+  requireHealthyTimer();
+  updateInterlock(millis());
   keys();
   autoMode();
-  leds();  
-  sender();  
+  // Recheck permissions even when no new keyboard event was generated.
+  motionProtection();
+  leds();
+  sender();
+  saveSelection();
+  serviceWatchdog();
 }
