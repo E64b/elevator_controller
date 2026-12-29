@@ -68,7 +68,17 @@ constexpr Journal faults{RELAY_SLOT_A, RELAY_SLOT_B, RELAY_SIGNATURE, RELAY_FORM
 bool readRelayFault(bool& latched) {
   uint16_t sequence;
   uint8_t value;
-  if (!faults.readPair(value, sequence)) return false;
+  if (!faults.readPair(value, sequence)) {
+    // Provision only two fully erased slots. Never repair a partial write,
+    // a foreign stand ID or a damaged fault record on normal startup.
+    for (uint8_t i = 0; i < sizeof(Record); ++i) {
+      if (EEPROM.read(RELAY_SLOT_A + i) != 0xFF ||
+          EEPROM.read(RELAY_SLOT_B + i) != 0xFF) return false;
+    }
+    // writePair verifies both records before startup can continue.
+    if (!faults.writePair(0, 0)) return false;
+    value = 0;
+  }
   latched = value != 0;
   return true;
 }

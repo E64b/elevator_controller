@@ -588,6 +588,33 @@ void testFaultLeds(int id) {
 int main() {
   EEPROM.cells.fill(255);
   reset();
+  assert(!hasAnyFault() && writes > 0 && ownership.ownerId == NO_OWNER);
+  const int initialWrites = writes;
+  const Image initialized = EEPROM.cells;
+  feed(frame(1, STAND_MASK));
+  feed(frame(1, STAND_MASK));
+  off();
+  feed(frame(1, STAND_MASK, true));
+  assert(pins[7] && ownership.ownerId == 1);
+  reset();
+  assert(!hasAnyFault() && !writes && EEPROM.cells == initialized);
+  // Power loss after any changed byte must leave the partial journal locked.
+  for (int i = 1; i < initialWrites; ++i) {
+    EEPROM.cells.fill(255);
+    cut = i;
+    try { reset(); assert(false); } catch (Reset&) {}
+    cut = -1;
+    reset();
+    assert(hasFault(Fault::STORAGE_ERROR) && !writes);
+  }
+  printf("Stand %d: first boot, selection, POWER, reboot and interrupted setup PASS\n", STAND_ID);
+  // A single non-erased byte in either slot must prevent provisioning.
+  for (int i = RELAY_SLOT_A; i < RELAY_SLOT_B + 8; ++i) {
+    EEPROM.cells.fill(255);
+    EEPROM.cells[i] = 0;
+    reset();
+    assert(hasFault(Fault::STORAGE_ERROR) && !writes);
+  }
   assert(hasFault(Fault::STORAGE_ERROR) && ownership.ownerId == NO_OWNER);
   // An unassigned stand flashes only green, even across millis() wrap.
   t = UINT32_MAX - 500;
